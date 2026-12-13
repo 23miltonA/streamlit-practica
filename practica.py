@@ -6,10 +6,8 @@ from sqlalchemy import text
 import json
 
 # ---------------------------------------------------------------------------
-# Conexión a Firestore
+# Conexión a Firestore (local con keys.json, producción con secrets.toml)
 # ---------------------------------------------------------------------------
-# En modo local se puede leer directo de keys.json. En producción (cloud) se
-# leen las credenciales desde st.secrets["textkey"].
 try:
     key_dict = json.loads(st.secrets["textkey"])
     creds = service_account.Credentials.from_service_account_info(key_dict)
@@ -17,103 +15,125 @@ try:
 except Exception:
     db = firestore.Client.from_service_account_json("keys.json")
 
-# ---------------------------------------------------------------------------
-# Lectura inicial de la colección metas
-# ---------------------------------------------------------------------------
-st.title("LifeGoals — Administrador de metas")
-
-metas_ref = list(db.collection(u"metas").stream())
-metas_dict = list(map(lambda x: x.to_dict(), metas_ref))
-metas_dataframe = pd.DataFrame(metas_dict)
-st.subheader("Mis metas")
-st.dataframe(metas_dataframe)
 
 # ---------------------------------------------------------------------------
-# CRUD de la colección metas
+# Función de carga de todos los filmes (se llama al arranque)
 # ---------------------------------------------------------------------------
-dbMetas = db.collection("metas")
-
-st.header("Nueva meta")
-meta = st.text_input("meta")
-fecha = st.text_input("fecha mm/yyyy")
-submit = st.button("Crear nueva meta")
-
-if meta and fecha and submit:
-    doc_ref = db.collection("metas").document(meta)
-    doc_ref.set({
-        "meta": meta,
-        "fecha": fecha,
-    })
-    st.sidebar.write("Meta insertada correctamente")
+def load_movies():
+    movies_ref = list(db.collection(u"movies").stream())
+    movies_dict = list(map(lambda m: m.to_dict(), movies_ref))
+    return pd.DataFrame(movies_dict)
 
 
-def loadByName(meta):
-    metas_ref = dbMetas.where(u"meta", u"==", meta)
-    currentMeta = None
-    for mymeta in metas_ref.stream():
-        currentMeta = mymeta
-    return currentMeta
+# Dataset base que se usará para llenar listas y filtrar
+movies_df = load_movies()
 
 
-# Buscar
-st.sidebar.subheader("Buscar meta")
-metaSearch = st.sidebar.text_input("meta")
-btnFiltrar = st.sidebar.button("Buscar")
-if btnFiltrar:
-    doc = loadByName(metaSearch)
-    if doc is None:
-        st.sidebar.write("Meta no existe")
+# ---------------------------------------------------------------------------
+# Encabezado principal
+# ---------------------------------------------------------------------------
+st.title("🎬 Dashboard de filmes — Netflix")
+st.markdown("Explora, busca y filtra la base de datos de películas almacenada en Firestore.")
+
+# ---------------------------------------------------------------------------
+# 1. Checkbox en sidebar para visualizar todos los filmes
+# ---------------------------------------------------------------------------
+st.sidebar.header("Catálogo de filmes")
+if st.sidebar.checkbox("Mostrar todos los filmes"):
+    st.header("Catálogo completo")
+    st.dataframe(movies_df)
+
+
+# ---------------------------------------------------------------------------
+# 2. Buscar filmes por título (case-insensitive, contiene)
+# ---------------------------------------------------------------------------
+st.sidebar.markdown("---")
+st.sidebar.subheader("Buscar filme por título")
+title_search = st.sidebar.text_input("título")
+btn_title = st.sidebar.button("Buscar por título")
+
+if btn_title and title_search:
+    resultados = movies_df[movies_df["name"].str.contains(title_search, case=False, na=False)]
+    st.header(f"Resultados para '{title_search}'")
+    if len(resultados) == 0:
+        st.warning("No se encontraron filmes con ese título.")
     else:
-        st.sidebar.write(doc.to_dict())
+        st.write(f"Total encontrados: **{len(resultados)}**")
+        st.dataframe(resultados)
 
-# Eliminar
-st.sidebar.markdown("""---""")
-btnEliminar = st.sidebar.button("Eliminar")
-if btnEliminar:
-    deletename = loadByName(metaSearch)
-    if deletename is None:
-        st.sidebar.write(f"{metaSearch} no existe")
-    else:
-        dbMetas.document(deletename.id).delete()
-        st.sidebar.write(f"{metaSearch} eliminado")
 
-# Actualizar
-st.sidebar.markdown("""---""")
-newMeta = st.sidebar.text_input("Actualizar meta")
-newFecha = st.sidebar.text_input("Actualizar fecha")
-btnActualizar = st.sidebar.button("Actualizar")
-if btnActualizar:
-    updateMeta = loadByName(metaSearch)
-    if updateMeta is None:
-        st.sidebar.write(f"{metaSearch} no existe")
-    else:
-        myupdateMeta = dbMetas.document(updateMeta.id)
-        myupdateMeta.update({
-            "meta": newMeta,
-            "fecha": newFecha,
+# ---------------------------------------------------------------------------
+# 3. Selectbox de directores + filtrar por director
+# ---------------------------------------------------------------------------
+st.sidebar.markdown("---")
+st.sidebar.subheader("Filtrar por director")
+
+if not movies_df.empty:
+    directores = sorted(movies_df["director"].dropna().unique())
+    director_sel = st.sidebar.selectbox("Selecciona director", directores)
+    btn_director = st.sidebar.button("Filtrar por director")
+
+    if btn_director:
+        filtrados = movies_df[movies_df["director"] == director_sel]
+        st.header(f"Filmes dirigidos por {director_sel}")
+        st.write(f"Total encontrados: **{len(filtrados)}**")
+        st.dataframe(filtrados)
+
+
+# ---------------------------------------------------------------------------
+# 4. Formulario para insertar un nuevo filme en Firestore
+# ---------------------------------------------------------------------------
+st.sidebar.markdown("---")
+st.sidebar.subheader("Agregar nuevo filme")
+new_name     = st.sidebar.text_input("Nombre")
+new_genre    = st.sidebar.text_input("Género")
+new_director = st.sidebar.text_input("Director")
+new_company  = st.sidebar.text_input("Compañía")
+btn_add      = st.sidebar.button("Agregar filme")
+
+if btn_add:
+    if new_name and new_genre and new_director and new_company:
+        db.collection("movies").add({
+            "name":     new_name,
+            "genre":    new_genre,
+            "director": new_director,
+            "company":  new_company,
         })
-        st.sidebar.write("meta actualizada")
+        st.sidebar.success(f"Filme '{new_name}' agregado correctamente")
+    else:
+        st.sidebar.error("Completa todos los campos")
+
 
 # ---------------------------------------------------------------------------
-# Libro de visitas (PostgreSQL)
+# 5. Libro de visitas con PostgreSQL (tabla people: email, comment)
 # ---------------------------------------------------------------------------
-st.markdown("""---""")
+st.markdown("---")
+st.header("📖 Libro de visitas")
+
 conn = st.connection("postgresql", type="sql")
 
-st.header("Registro Visitas")
-usuario = st.text_input("usuario")
-comentario = st.text_input("comentario")
-submitVisita = st.button("Crear nueva visita")
+# Formulario para agregar comentario
+st.sidebar.markdown("---")
+st.sidebar.subheader("Déjanos tu comentario")
+email       = st.sidebar.text_input("email")
+comment     = st.sidebar.text_input("comentario")
+btn_comment = st.sidebar.button("Registrar comentario")
 
-if usuario and comentario and submitVisita:
-    with conn.session as session:
-        session.execute(
-            text("INSERT INTO visitas(usuario, comentario) VALUES (:usuario, :comentario)"),
-            {"usuario": usuario, "comentario": comentario},
-        )
-        session.commit()
-        st.write("Visita registrada correctamente")
+if btn_comment:
+    if email and comment:
+        with conn.session as session:
+            session.execute(
+                text("INSERT INTO people(email, comment) VALUES (:email, :comment)"),
+                {"email": email, "comment": comment},
+            )
+            session.commit()
+            st.sidebar.success("Comentario registrado correctamente")
+    else:
+        st.sidebar.error("Ingresa email y comentario")
 
-if st.button("Query Postgresql table"):
-    df = conn.query("SELECT * FROM visitas;", ttl="30m")
-    st.dataframe(df)
+# Botón para visualizar comentarios
+st.sidebar.markdown("---")
+if st.sidebar.button("Ver comentarios de visitantes"):
+    df_comments = conn.query("SELECT * FROM people;", ttl="30m")
+    st.subheader("Comentarios de los visitantes")
+    st.dataframe(df_comments)
