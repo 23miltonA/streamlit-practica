@@ -1,0 +1,6 @@
+practica-env
+.streamlit
+keys.json
+__pycache__
+*.pyc
+.DS_Store
